@@ -72,6 +72,9 @@ summary{font-weight:600;cursor:pointer}
   <div id="cal-status" class="mut"></div>
   <button id="btn-check">1. Calibrer le signal (75 secondes, allongé)</button>
   <button id="btn-night" class="sec">2. Démarrer la nuit</button>
+  <div class="card">
+    <label style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" id="opt-clips" style="width:20px;height:20px;margin-top:2px"><span><b>Garder des extraits sonores</b><br><span class="mut">Pour réécouter chaque événement, de 15 s avant à 15 s après. Le son de la nuit est conservé temporairement sur le téléphone (environ 7 Mo par heure), puis tout ce qui n'entoure pas un événement est effacé dès la fin de l'analyse. Rien n'est envoyé ailleurs.</span></span></label>
+  </div>
   <details>
     <summary>Sur quoi repose l'analyse</summary>
     <ul class="mut">
@@ -405,7 +408,7 @@ function analyzeNight(D,cal){
     // Apnée : comptée telle quelle. Réduction : comptée seulement avec un marqueur d'éveil (substitut du critère AASM)
     if(kind==='reduit'&&!(mov||recov||loud)){rejected++;return;}
     const pattern=snoreBefore&&(loud||mov||kind==='reduit')?'obs':(kind==='absent'&&!snoreBefore&&!loud&&!mov?'cen':'');
-    events.push({t0:Math.max(0,Math.round(t0)),dur:Math.round(dur),kind,mov,recov,loud,snoreBefore,pattern,post:posture[R.s0],minR:+minR.toFixed(2),s0:R.s0});
+    events.push({t0:Math.max(0,Math.round(t0)),dur:Math.round(dur),kind,mov,recov,loud,snoreBefore,pattern,post:posture[R.s0],minR:+minR.toFixed(2),s0:R.s0,B,pThr});
   };
   let run=null;
   for(let s=0;s<S;s++){
@@ -431,12 +434,21 @@ function analyzeNight(D,cal){
       let mid=false,vc=0;for(let s=Math.ceil(t1);s<s2;s++){if(s<s2-3&&movS[s])mid=true;vc+=secValid[s];}
       if(mid||vc<0.8*sil)continue;
       if(events.some(ev=>ev.t0<t2&&ev.t0+ev.dur>t1))continue;
-      events.push({t0:Math.round(t1),dur:Math.round(sil),kind:'acoustique',mov,recov,loud:true,snoreBefore:true,pattern:'obs',post:posture[s1],minR:null,s0:s1});
+      events.push({t0:Math.round(t1),dur:Math.round(sil),kind:'acoustique',mov,recov,loud:true,snoreBefore:true,pattern:'obs',post:posture[s1],minR:null,s0:s1,B:Bs});
     }
   }
   events.sort((a,b)=>a.t0-b.t0);
   const counted=events.filter(ev=>asleep(ev.s0)&&(ev.kind==='acoustique'?secValid[ev.s0]:scorable(ev.s0)));
   const excluded=events.length-counted.length;
+  // Courbe de respiration de chaque événement (60 s avant → 30 s après), conservée avec la nuit
+  for(const ev of counted){
+    const a=Math.max(0,ev.t0-60),b=Math.min(S,ev.t0+ev.dur+30),r=[],mv=[],sn=[];
+    for(let i=a*FS;i<b*FS;i+=2)r.push(+(P.r[i]||0).toFixed(4));
+    for(let s=a;s<b;s++){mv.push(movS[s]||!secValid[s]?1:0);sn.push(A?A.snoring[s]:0);}
+    const B=ev.B||base[Math.min(S-1,ev.s0)]||0,pT=ev.pThr||Math.min(0.35*B,Math.max(0.10*B,1.5*noiseP));
+    ev.curve={a,fs:FS/2,r,mv,sn,B:+B.toFixed(4),pThr:+pT.toFixed(4)};
+    delete ev.B;delete ev.pThr;
+  }
   // ---------- Synthèse ----------
   let analysisSec=0,sleepSec=0,snoreSec=0,validSec=0;const postT=[0,0,0,0,0],postE=[0,0,0,0,0];
   for(let s=0;s<S;s++){validSec+=secValid[s];if(!asleep(s))continue;sleepSec++;if(A&&A.snoring[s])snoreSec++;if(scorable(s)){analysisSec++;if(posture[s]>=0)postT[posture[s]]++;}}
@@ -483,8 +495,8 @@ const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[
 
 // ---------- Stockage (IndexedDB : signaux par minute + résultats) ----------
 const DB={db:null};
-function idbOpen(){return new Promise(res=>{try{const q=indexedDB.open('apnee',1);
-  q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains('nights'))d.createObjectStore('nights',{keyPath:'id'});if(!d.objectStoreNames.contains('chunks'))d.createObjectStore('chunks',{keyPath:['night','seq']});};
+function idbOpen(){return new Promise(res=>{try{const q=indexedDB.open('apnee',2);
+  q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains('nights'))d.createObjectStore('nights',{keyPath:'id'});if(!d.objectStoreNames.contains('chunks'))d.createObjectStore('chunks',{keyPath:['night','seq']});if(!d.objectStoreNames.contains('audio'))d.createObjectStore('audio',{keyPath:['night','seq']});};
   q.onsuccess=()=>{DB.db=q.result;res(true);};q.onerror=()=>res(false);}catch(e){res(false);}});}
 function idb(store,mode,f){return new Promise((res,rej)=>{if(!DB.db)return rej(new Error('IndexedDB indisponible'));let r;try{const t=DB.db.transaction(store,mode);r=f(t.objectStore(store));t.oncomplete=()=>res(r?r.result:undefined);t.onerror=t.onabort=()=>rej(t.error);}catch(e){rej(e);}});}
 const krange=id=>IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]);
@@ -494,6 +506,10 @@ const putChunk=c=>idb('chunks','readwrite',s=>s.put(c));
 const getChunks=id=>idb('chunks','readonly',s=>s.getAll(krange(id)));
 const delChunks=id=>idb('chunks','readwrite',s=>s.delete(krange(id)));
 const delNight=id=>idb('nights','readwrite',s=>s.delete(id));
+const putAudio=a=>idb('audio','readwrite',s=>s.put(a));
+const getAudio=id=>idb('audio','readonly',s=>s.getAll(krange(id))).catch(()=>[]);
+const delAudio=id=>idb('audio','readwrite',s=>s.delete(krange(id))).catch(()=>{});
+const clipsOn=()=>{try{return localStorage.getItem('apnee_clips')!=='0';}catch(e){return true;}};
 function assemble(chunks){let n=0;for(const c of chunks)n=Math.max(n,c.from+c.cnt.length);const D={};for(const k of KEYS)D[k]=new Float32Array(n).fill(NaN);for(const c of chunks)for(const k of KEYS)if(c[k])D[k].set(c[k],c.from);return D;}
 function loadCal(){try{return JSON.parse(localStorage.getItem('apnee_cal')||'null');}catch(e){return null;}}
 function saveCal(c){try{localStorage.setItem('apnee_cal',JSON.stringify(c));}catch(e){}}
@@ -535,7 +551,112 @@ async function startAudio(){
       if(L.rec)L.rec.audio(performance.now()/1000,db,all>0?lo/all:0);
     },100);
     L.audio={stream,ctx,timer};L.micOk=true;
+    if(clipsOn())startClipRec(stream);
   }catch(e){L.micOk=false;}
+}
+// ---------- Extraits sonores : segments autonomes d'une minute, chevauchés pour éviter les trous ----------
+let SEG_MS=60000;
+function startClipRec(stream){
+  if(!window.MediaRecorder)return;
+  const mt=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  if(!mt)return;
+  const now=()=>performance.now()/1000-L.rec.t0,night=L.night.id;
+  const C={seq:0,cur:null,pending:[],timer:null,stop:null};
+  const begin=()=>{
+    let r;try{r=new MediaRecorder(stream,{mimeType:mt,audioBitsPerSecond:16000});}catch(e){return null;}
+    const seg={night,seq:C.seq++,start:now(),end:null},parts=[];
+    r.ondataavailable=e=>{if(e.data&&e.data.size)parts.push(e.data);};
+    const done=new Promise(res=>{r.onstop=async()=>{if(seg.end==null)seg.end=seg.start+SEG_MS/1000;
+      try{if(parts.length)await putAudio(Object.assign(seg,{blob:new Blob(parts,{type:mt})}));}catch(e){}res();};});
+    r.start();return {r,seg,done};
+  };
+  const end=x=>{if(!x)return;x.seg.end=now();try{x.r.stop();}catch(e){}C.pending.push(x.done);};
+  C.cur=begin();if(!C.cur)return;
+  C.timer=setInterval(()=>{const old=C.cur;C.cur=begin();end(old);},SEG_MS);
+  C.stop=async()=>{clearInterval(C.timer);end(C.cur);C.cur=null;await Promise.all(C.pending);};
+  L.clipRec=C;
+}
+async function stopClipRec(){const C=L.clipRec;L.clipRec=null;if(C)try{await C.stop();}catch(e){}}
+// Garde les segments qui entourent un événement (±15 s) et efface le reste
+async function keepClips(n){
+  const segs=await getAudio(n.id),R=n.result;
+  if(!segs.length||!R||!R.events)return;
+  const segEnd=x=>x.end??x.start+60,keep=new Set();
+  for(const e of R.events){const a=e.t0-15,b=e.t0+e.dur+15;e.clip=false;
+    for(const x of segs)if(x.start<b&&segEnd(x)>a){keep.add(x.seq);e.clip=true;}}
+  try{await idb('audio','readwrite',st=>{for(const x of segs)if(!keep.has(x.seq))st.delete([n.id,x.seq]);});}catch(e){}
+  R.clips=keep.size>0;
+}
+// Assemble l'extrait d'un événement à partir des segments (décodage Web Audio, fiable sur les WebM sans index)
+async function clipBuffer(n,e,ctx){
+  const a=Math.max(0,e.t0-15),b=e.t0+e.dur+15;
+  const segs=(await getAudio(n.id)).filter(x=>x.start<b&&(x.end??x.start+60)>a).sort((x,y)=>x.start-y.start);
+  const pieces=[];let cursor=a;
+  for(const x of segs){
+    let buf;try{buf=await ctx.decodeAudioData(await x.blob.arrayBuffer());}catch(err){continue;}
+    const from=Math.max(cursor,x.start),to=Math.min(b,x.start+buf.duration);
+    if(to<=from)continue;
+    pieces.push({buf,o:from-x.start,len:to-from});cursor=to;
+  }
+  if(!pieces.length)return null;
+  const sr=pieces[0].buf.sampleRate,total=pieces.reduce((t,p)=>t+Math.floor(p.len*sr),0);
+  const out=ctx.createBuffer(1,total,sr),d=out.getChannelData(0);let k=0;
+  for(const p of pieces){const src=p.buf.getChannelData(0),i0=Math.floor(p.o*sr),m=Math.floor(p.len*sr);d.set(src.subarray(i0,i0+m),k);k+=m;}
+  return out;
+}
+function wavBlob(buf){
+  const sr=buf.sampleRate,x=buf.getChannelData(0),n=x.length,v=new DataView(new ArrayBuffer(44+n*2));
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,x[i]))*32767,true);
+  return new Blob([v],{type:'audio/wav'});
+}
+function toggleCurve(btn,e){
+  const tr=btn.closest('tr'),nx=tr.nextElementSibling;
+  if(nx&&nx.classList.contains('curve-row')){nx.remove();btn.textContent='📈 Courbe';return;}
+  const row=document.createElement('tr');row.className='curve-row';
+  row.innerHTML=`<td colspan="4"><canvas width="680" height="240"></canvas><p class="mut" style="font-size:12px">Courbe bleue : mouvement du thorax (respiration). Zone colorée : l'événement. Tirets gris : amplitude de référence des 2 minutes précédentes. Pointillés orange : seuil de réduction de 30 %. Pointillés rouges : seuil de pause. Barres du bas : violet = mouvement, gris = ronflement.</p></td>`;
+  tr.after(row);btn.textContent='Masquer la courbe';
+  drawCurve(row.querySelector('canvas'),e);
+}
+function drawCurve(cv,e){
+  const C=e.curve,g=cv.getContext('2d'),W=cv.width,H=cv.height,n=C.r.length,dur=n/C.fs;
+  const top=10,bot=H-46,mid=(top+bot)/2;
+  let mx=C.B/2;for(const v of C.r)mx=Math.max(mx,Math.abs(v));mx*=1.1||1;if(!(mx>0))mx=1;
+  const X=t=>(t-C.a)/dur*W,Y=v=>mid-v/mx*(bot-top)/2;
+  g.clearRect(0,0,W,H);
+  g.fillStyle=e.kind==='absent'?'rgba(255,93,93,.18)':e.kind==='acoustique'?'rgba(197,139,255,.18)':'rgba(255,179,71,.18)';
+  g.fillRect(X(e.t0),top,X(e.t0+e.dur)-X(e.t0),bot-top);
+  const hl=(v,col,dash)=>{g.strokeStyle=col;g.setLineDash(dash);g.lineWidth=1;g.beginPath();for(const sg of[1,-1]){g.moveTo(0,Y(sg*v));g.lineTo(W,Y(sg*v));}g.stroke();g.setLineDash([]);};
+  if(C.B>0){hl(C.B/2,'#5a6676',[6,4]);hl(0.35*C.B,'#ffb347',[2,3]);hl(C.pThr/2,'#ff5d5d',[2,3]);}
+  g.strokeStyle='#4fa3ff';g.lineWidth=2;g.beginPath();
+  C.r.forEach((v,i)=>{const x=i/n*W,y=Y(v);i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+  const bw=W/(dur);
+  C.mv.forEach((m,k)=>{if(m){g.fillStyle='#9b6bff';g.fillRect(k*bw,bot+6,bw+0.5,8);}});
+  C.sn.forEach((m,k)=>{if(m){g.fillStyle='#6b7684';g.fillRect(k*bw,bot+16,bw+0.5,8);}});
+  g.fillStyle='#8b97a6';g.font='16px system-ui';
+  for(let t=Math.ceil((C.a-e.t0)/15)*15;t<=C.a+dur-e.t0;t+=15){const x=X(e.t0+t);g.fillText((t>0?'+':'')+t+' s',Math.min(W-44,Math.max(0,x-12)),H-4);}
+}
+let player=null;
+async function onClip(btn){
+  const e=current.result.events[+btn.dataset.i],act=btn.dataset.act;
+  if(act==='curve'){toggleCurve(btn,e);return;}
+  if(act==='play'&&player){const same=player.btn===btn;try{player.src.stop();}catch(x){}try{player.ctx.close();}catch(x){}player.btn.textContent='▶ Écouter';player=null;if(same)return;}
+  const old=btn.textContent;btn.textContent='…';
+  try{
+    if(act==='play'){
+      const ctx=new (window.AudioContext||window.webkitAudioContext)();const buf=await clipBuffer(current,e,ctx);
+      if(!buf){btn.textContent='Indisponible';ctx.close();return;}
+      const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);src.start();
+      player={ctx,src,btn};btn.textContent='■ Arrêter';
+      src.onended=()=>{if(player&&player.src===src){btn.textContent='▶ Écouter';try{ctx.close();}catch(x){}player=null;}};
+    }else{
+      const off=new OfflineAudioContext(1,1,16000);const buf=await clipBuffer(current,e,off);
+      if(!buf){btn.textContent='Indisponible';return;}
+      download(`extrait-${new Date(current.startMs+e.t0*1000).toISOString().slice(0,16).replace(/[:T]/g,'-')}.wav`,wavBlob(buf));btn.textContent=old;
+    }
+  }catch(err){btn.textContent='Indisponible';}
 }
 function stopAudio(){const A=L.audio;if(!A)return;clearInterval(A.timer);try{A.stream.getTracks().forEach(t=>t.stop());}catch(e){}try{A.ctx.close();}catch(e){}L.audio=null;}
 function cue(text){try{navigator.vibrate&&navigator.vibrate([250,120,250]);}catch(e){}
@@ -604,6 +725,7 @@ async function startNight(){
   window.addEventListener('devicemotion',onMotion);
   show('night');$('#night-status').textContent='Démarrage…';
   try{await putNight(L.night);}catch(e){L.saveErr=true;}
+  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();}catch(e){}
   await startAudio();await getWake();
   L.saveTimer=setInterval(()=>saveChunk(false),60000);
   L.uiTimer=setInterval(nightUi,1000);
@@ -614,7 +736,7 @@ function nightUi(){
   let st;
   if(n===0&&el>5)st='Aucun signal de mouvement : vérifiez la page';
   else if(rate<5&&el>5)st='Capteur ralenti : gardez la page au premier plan';
-  else st='Enregistrement en cours'+(L.micOk?'':' (sans micro)');
+  else st='Enregistrement en cours'+(L.micOk?(L.clipRec?' (avec extraits sonores)':''):' (sans micro)');
   $('#night-status').textContent=st;
   $('#night-save').textContent=L.saveErr?'Sauvegarde impossible : ne fermez pas la page':(L.lastSaveMs?'Sauvegardé à '+fmtClock(L.lastSaveMs):'');
 }
@@ -628,7 +750,7 @@ async function saveChunk(final){
 }
 async function endNight(){
   L.running=false;window.removeEventListener('devicemotion',onMotion);
-  clearInterval(L.saveTimer);clearInterval(L.uiTimer);stopAudio();
+  clearInterval(L.saveTimer);clearInterval(L.uiTimer);await stopClipRec();stopAudio();
   try{if(L.wake)L.wake.release();}catch(e){}
   L.rec.finish();await saveChunk(true);
   const D=L.rec.data();L.rec=null;
@@ -636,6 +758,7 @@ async function endNight(){
   const res=analyzeNight(D,L.night.cal);
   if(L.hidden.length)res.notes.push(`L'écran s'est éteint ou la page est passée en arrière-plan ${L.hidden.length} fois (${Math.round(L.hidden.reduce((a,b)=>a+b,0)/60)} min au total).`);
   const n=L.night;n.status='done';n.result=res;L.night=null;
+  await keepClips(n);
   try{await putNight(n);}catch(e){}
   await pruneRaw();
   showReport(n);
@@ -651,6 +774,7 @@ async function recover(n){
   const res=analyzeNight(D,n.cal);
   res.notes.unshift("Nuit interrompue (page fermée ou rechargée) : analyse des données sauvegardées jusqu'à la dernière minute enregistrée.");
   n.status='done';n.result=res;n.hasRaw=ch.length>0;
+  await keepClips(n);
   try{await putNight(n);}catch(e){}
   showReport(n);
 }
@@ -687,6 +811,7 @@ function showReport(n){
     pos.innerHTML=rows?`<table><tr><th>Position</th><th>Temps</th><th>Év.</th><th>/h</th></tr>${rows}</table><p class="mut">Indice affiché seulement après 20 minutes dans la position. Si les côtés gauche et droit semblent inversés, le téléphone était posé tête-bêche.</p>`:"<p class='mut'>Pas de données de position.</p>";
   }else pos.innerHTML='';
   // Événements
+  if(player){try{player.src.stop();player.ctx.close();}catch(x){}player=null;}
   const ev=$('#rep-events');
   if(!R.events.length)ev.innerHTML="<p class='mut'>Aucun événement compté.</p>";
   else{
@@ -696,9 +821,11 @@ function showReport(n){
       if(e.mov)p.push("<span class='pill'>mouvement</span>");if(e.recov)p.push("<span class='pill'>reprise ample</span>");
       if(e.loud&&e.kind!=='acoustique')p.push("<span class='pill'>bruit de reprise</span>");if(e.snoreBefore&&e.kind!=='acoustique')p.push("<span class='pill'>ronflait avant</span>");
       if(e.post>=0)p.push(`<span class='pill'>${POST[e.post]}</span>`);
-      return `<tr><td>${fmtClock(n.startMs+e.t0*1000)}</td><td>${KIND[e.kind]}</td><td>${e.dur} s</td><td>${p.join('')}</td></tr>`;};
+      const i=R.events.indexOf(e),cb=e.curve?`<br><button class='sec' data-act='curve' data-i='${i}' style='padding:6px 10px;width:auto;font-size:13px'>📈 Courbe</button>`:'',au=e.clip?`<br><button class='sec' data-act='play' data-i='${i}' style='padding:6px 10px;width:auto;font-size:13px'>▶ Écouter</button> <button class='sec' data-act='dl' data-i='${i}' style='padding:6px 10px;width:auto;font-size:13px'>⤓ WAV</button>`:'';
+      return `<tr><td>${fmtClock(n.startMs+e.t0*1000)}</td><td>${KIND[e.kind]}</td><td>${e.dur} s</td><td>${p.join('')}${cb}${cb&&au?au.replace('<br>',' '):au}</td></tr>`;};
     const tbl=`<table><tr><th>Heure</th><th>Type</th><th>Durée</th><th>Indices</th></tr>${R.events.map(row).join('')}</table>`;
     ev.innerHTML=(R.events.length>15?`<details><summary>Voir les ${R.events.length} événements</summary>${tbl}</details>`:tbl)+
+      (R.clips?`<p class="mut">Chaque extrait va de 15 s avant à 15 s après l'événement. Écoutez la fin : une reprise bruyante ou un halètement confirme souvent l'événement.</p>`:'')+
       `<p class="mut">« Obstructif probable » : ronflement avant l'événement et reprise bruyante ou agitée. « Central possible » : aucun effort thoracique, sans ronflement ni reprise brusque. Ce sont des indices, pas une classification médicale.</p>`;
   }
   const extra=[];
@@ -754,7 +881,7 @@ async function renderHome(){
     const d=document.createElement('div');d.className='card warn';
     d.innerHTML=`<b>Nuit non terminée</b><p class="mut">Enregistrement commencé le ${new Date(n.startMs).toLocaleDateString('fr-CA',{day:'numeric',month:'long'})} à ${fmtClock(n.startMs)}, interrompu avant l'arrêt.</p>`;
     const b1=document.createElement('button');b1.textContent='Analyser ce qui a été sauvegardé';b1.onclick=()=>recover(n);
-    const b2=document.createElement('button');b2.className='sec';b2.textContent='Supprimer';b2.onclick=async()=>{try{await delChunks(n.id);await delNight(n.id);}catch(e){}renderHome();};
+    const b2=document.createElement('button');b2.className='sec';b2.textContent='Supprimer';b2.onclick=async()=>{try{await delChunks(n.id);await delAudio(n.id);await delNight(n.id);}catch(e){}renderHome();};
     d.append(b1,b2);rc.appendChild(d);
   });
   const done=ns.filter(n=>n.status==='done'&&n.result),el=$('#history');
@@ -795,9 +922,11 @@ $('#btn-raw').onclick=async()=>{
 let delArmed=false;
 $('#btn-del').onclick=async()=>{
   if(!delArmed){delArmed=true;$('#btn-del').textContent='Toucher encore pour supprimer';return;}
-  try{await delChunks(current.id);await delNight(current.id);}catch(e){}
+  try{await delChunks(current.id);await delAudio(current.id);await delNight(current.id);}catch(e){}
   renderHome();show('home');
 };
+$('#rep-events').addEventListener('click',ev=>{const b=ev.target.closest('button[data-act]');if(b)onClip(b);});
+const optC=$('#opt-clips');optC.checked=clipsOn();optC.onchange=()=>{try{localStorage.setItem('apnee_clips',optC.checked?'1':'0');}catch(e){}};
 idbOpen().then(renderHome);
 </script>
 </body>
