@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f1318">
+<title>Détecteur de pauses respiratoires</title>
+<style>
+:root{--bg:#0f1318;--card:#1a2029;--tx:#e8edf3;--mut:#8b97a6;--ac:#4fa3ff;--bad:#ff5d5d;--warn:#ffb347;--ok:#4cd08a}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,Roboto,sans-serif}
+body{padding:max(16px,env(safe-area-inset-top)) 16px 40px;max-width:560px;margin:0 auto}
+body.night{background:#000;color:#444}
+h1{font-size:22px;margin:8px 0 4px}
+h2{font-size:17px;margin:22px 0 8px}
+p{margin:6px 0}
+.mut{color:var(--mut);font-size:14px}
+.card{background:var(--card);border-radius:14px;padding:14px;margin:12px 0}
+.warn{border-left:4px solid var(--warn)}
+.good{border-left:4px solid var(--ok)}
+.bad{border-left:4px solid var(--bad)}
+button{font:inherit;border:0;border-radius:12px;padding:14px 18px;background:var(--ac);color:#04121f;font-weight:600;width:100%;margin:6px 0}
+button.sec{background:#2a3340;color:var(--tx)}
+button.dng{background:#3a1d1d;color:#ffb0b0}
+button:disabled{opacity:.45}
+canvas{width:100%;display:block;background:#10161d;border-radius:10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kpi{background:var(--card);border-radius:12px;padding:12px}
+.kpi b{display:block;font-size:24px}
+.kpi span{font-size:13px;color:var(--mut)}
+ul{padding-left:20px;margin:6px 0}
+li{margin:4px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:6px 4px;text-align:left;border-bottom:1px solid #263040;vertical-align:top}
+.big{font-size:56px;text-align:center;margin:60px 0 10px;font-variant-numeric:tabular-nums}
+.center{text-align:center}
+.phase{font-size:22px;font-weight:600;text-align:center;margin:14px 0 2px}
+.count{font-size:46px;text-align:center;font-variant-numeric:tabular-nums;margin:0}
+.pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:12px;background:#263040;color:#b9c3cf;margin:2px 3px 2px 0}
+.pill.o{background:#3b2a12;color:#ffcf8a}.pill.c{background:#16304a;color:#9fd0ff}
+details{background:var(--card);border-radius:14px;padding:12px 14px;margin:12px 0}
+summary{font-weight:600;cursor:pointer}
+.legend{margin:8px 0}
+.legend span{display:inline-flex;align-items:center;gap:5px;margin:2px 12px 2px 0;font-size:13px;color:var(--mut)}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px}
+.okc{color:var(--ok)}.warnc{color:var(--warn)}.badc{color:var(--bad)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<!-- ACCUEIL -->
+<section id="s-home">
+  <h1>Détecteur de pauses respiratoires</h1>
+  <p class="mut">Prototype inspiré d'Apneal : le téléphone posé sur la poitrine capte l'effort respiratoire (accéléromètre, gyroscope) et le micro capte les ronflements.</p>
+  <div class="card warn">
+    <b>Outil d'expérimentation, pas un dispositif médical.</b>
+    <p class="mut">Il n'est pas validé et ne pose aucun diagnostic. Un résultat, positif ou négatif, ne remplace pas un test du sommeil prescrit par un médecin.</p>
+  </div>
+  <div id="recover"></div>
+  <div class="card">
+    <b>Avant la nuit</b>
+    <ul class="mut">
+      <li>Ouvrez cette page dans Chrome et laissez-la ouverte toute la nuit. Le mode avion est possible une fois la page chargée.</li>
+      <li>Branchez le téléphone. L'écran reste allumé, en noir.</li>
+      <li>Posez le téléphone à plat sur le sternum, écran vers le haut, micro (bas du téléphone) vers le menton. Tenez-le avec un t-shirt ajusté ou une bande élastique : il ne doit pas glisser.</li>
+      <li>Activez Ne pas déranger. Si possible, dormez seul : le ronflement d'un partenaire fausse l'analyse du son.</li>
+      <li>Une fois installé dans le lit, faites la calibration, puis démarrez la nuit sans déplacer le téléphone.</li>
+    </ul>
+  </div>
+  <div id="cal-status" class="mut"></div>
+  <button id="btn-check">1. Calibrer le signal (75 secondes, allongé)</button>
+  <button id="btn-night" class="sec">2. Démarrer la nuit</button>
+  <details>
+    <summary>Sur quoi repose l'analyse</summary>
+    <ul class="mut">
+      <li><b>Règles de l'AASM</b> (American Academy of Sleep Medicine) : un événement dure au moins 10 secondes. Une apnée est une chute d'au moins 90 % de l'amplitude respiratoire. Une hypopnée est une chute d'au moins 30 %. L'amplitude de référence est celle des 2 minutes qui précèdent l'événement.</li>
+      <li><b>Sans oxymètre.</b> L'AASM compte une hypopnée seulement si elle s'accompagne d'une baisse d'oxygène d'au moins 3 % ou d'un micro-éveil. L'appli ne compte donc une respiration réduite que si sa fin montre un signe d'éveil : un mouvement, une respiration de reprise ample (au moins 130 % de la référence) ou un bruit de reprise.</li>
+      <li><b>Effort et débit d'air.</b> L'accéléromètre mesure le mouvement du thorax, pas l'air qui passe. Pendant une apnée obstructive, le thorax continue souvent à bouger : le signal baisse sans s'arrêter. C'est pourquoi le son complète l'analyse, avec la séquence ronflement, silence, puis reprise bruyante. Une pause sans aucun effort thoracique évoque plutôt une apnée centrale.</li>
+      <li><b>Calibration.</b> Retenir votre souffle permet de mesurer le bruit propre du capteur et des battements du cœur. Le seuil de pause en dépend : il atteint 90 % seulement si le signal est assez net.</li>
+      <li><b>Sommeil probable.</b> L'indice est calculé sur le temps passé immobile après l'endormissement, et non sur toute la nuit. Les longues périodes d'agitation ou en position assise sont exclues.</li>
+      <li><b>Position.</b> On parle d'apnée positionnelle quand l'indice sur le dos est au moins le double de l'indice hors du dos (critère de Cartwright), avec au moins 20 minutes dans chaque position.</li>
+      <li><b>Limites.</b> Apneal utilise les mêmes capteurs, mais avec un modèle entraîné sur des polysomnographies et validé cliniquement. Cette page applique des règles fixes non validées.</li>
+    </ul>
+  </details>
+  <h2>Nuits enregistrées</h2>
+  <div id="history" class="mut">Aucune nuit pour l'instant.</div>
+</section>
+
+<!-- CALIBRATION -->
+<section id="s-check" hidden>
+  <h1>Calibration du signal</h1>
+  <div id="chk-live">
+    <p class="mut">Allongé sur le dos, téléphone installé, sans bouger. Les consignes sont aussi données par vibration et à voix haute.</p>
+    <p class="phase" id="chk-phase">Respirez normalement</p>
+    <p class="count" id="chk-count">40</p>
+    <p class="mut center" id="chk-hint">La courbe doit suivre votre respiration.</p>
+    <canvas id="wave" width="680" height="220"></canvas>
+    <p class="mut" id="chk-sensor"></p>
+  </div>
+  <div id="chk-result" hidden></div>
+  <button id="btn-check-night" hidden>Démarrer la nuit maintenant</button>
+  <button id="btn-check-redo" class="sec" hidden>Recommencer la calibration</button>
+  <button id="btn-check-back" class="sec">Retour</button>
+</section>
+
+<!-- NUIT -->
+<section id="s-night" hidden>
+  <div class="big" id="night-clock">00:00:00</div>
+  <p class="center" id="night-status">Démarrage…</p>
+  <p class="center mut" id="night-save"></p>
+  <p class="center" style="margin-top:80px"><button id="btn-stop" class="dng" style="width:70%;opacity:.55">Arrêter</button></p>
+</section>
+
+<!-- ANALYSE -->
+<section id="s-busy" hidden>
+  <p class="big" style="font-size:22px">Analyse de la nuit…</p>
+  <p class="center mut">Quelques secondes.</p>
+</section>
+
+<!-- RAPPORT -->
+<section id="s-report" hidden>
+  <h1>Rapport de la nuit</h1>
+  <p class="mut" id="rep-date"></p>
+  <div class="card" id="rep-verdict"></div>
+  <div class="grid">
+    <div class="kpi"><b id="k-idx">–</b><span>événements par heure de sommeil probable</span></div>
+    <div class="kpi"><b id="k-ev">–</b><span id="k-ev-l">événements comptés</span></div>
+    <div class="kpi"><b id="k-dur">–</b><span>enregistrement</span></div>
+    <div class="kpi"><b id="k-ana">–</b><span>sommeil probable analysé</span></div>
+    <div class="kpi"><b id="k-snore">–</b><span>du sommeil avec ronflement</span></div>
+    <div class="kpi"><b id="k-rr">–</b><span>respirations par minute (médiane)</span></div>
+  </div>
+  <h2>Chronologie</h2>
+  <canvas id="timeline" width="680" height="300"></canvas>
+  <div class="legend">
+    <span><i style="background:#4fa3ff"></i>amplitude respiratoire (1 = référence)</span>
+    <span><i style="background:#4a5563"></i>ronflement</span>
+    <span><i style="background:#ff5d5d"></i>pause</span>
+    <span><i style="background:#ffb347"></i>réduction</span>
+    <span><i style="background:#c58bff"></i>pause sonore</span>
+    <span><i style="background:#2b3442"></i>éveil probable</span>
+  </div>
+  <p class="mut">Bande du haut : position (bleu = dos, vert = côté, violet = ventre, orange = assis).</p>
+  <h2>Position</h2>
+  <div id="rep-pos"></div>
+  <h2>Événements</h2>
+  <div id="rep-events"></div>
+  <div id="rep-notes"></div>
+  <button id="btn-copy" class="sec">Copier le résumé</button>
+  <button id="btn-csv" class="sec">Télécharger les événements (CSV)</button>
+  <button id="btn-raw" class="sec">Télécharger les signaux bruts (JSON)</button>
+  <button id="btn-del" class="dng">Supprimer cette nuit</button>
+  <button id="btn-home" class="sec">Retour à l'accueil</button>
+</section>
+
+<script>
+// ==ENGINE START==
+// Moteur d'analyse : fonctions pures, sans accès au DOM.
+const FS=10; // fréquence après décimation (Hz)
+const KEYS=['ax','ay','az','act','gyr','cnt','db','lf'];
+const POST=['Dos','Côté gauche','Côté droit','Ventre','Assis / debout'];
+
+function pct(arr,p){const a=[];for(let i=0;i<arr.length;i++){const v=arr[i];if(Number.isFinite(v))a.push(v);}if(!a.length)return NaN;a.sort((x,y)=>x-y);return a[Math.min(a.length-1,Math.max(0,Math.round(p*(a.length-1))))];}
+
+// Tableau Float32 extensible (enregistrement de toute une nuit)
+class Series{
+  constructor(){this.parts=[];this.len=0;this.C=6000;}
+  set(i,v){while(this.parts.length*this.C<=i)this.parts.push(new Float32Array(this.C).fill(NaN));this.parts[(i/this.C)|0][i%this.C]=v;if(i>=this.len)this.len=i+1;}
+  slice(a,b){const o=new Float32Array(Math.max(0,b-a));for(let i=a;i<b;i++){const p=this.parts[(i/this.C)|0];o[i-a]=p?p[i%this.C]:NaN;}return o;}
+}
+
+// Décimation à 10 Hz : moyenne des axes, agitation (écart-type de la norme), rotation (gyroscope)
+class Recorder{
+  constructor(t0){this.t0=t0;this.ch={};for(const k of KEYS)this.ch[k]=new Series();this.cur=-1;this.motionN=0;this._z();}
+  _z(){this.n=0;this.sx=0;this.sy=0;this.sz=0;this.sm=0;this.smm=0;this.sg=0;this.ng=0;}
+  motion(t,x,y,z,ra,rb,rg){
+    const b=Math.floor((t-this.t0)*FS);if(b<0)return;
+    if(b!==this.cur){if(b<this.cur)return;if(this.cur>=0)this._flush();this.cur=b;}
+    this.n++;this.sx+=x;this.sy+=y;this.sz+=z;
+    const m=Math.sqrt(x*x+y*y+z*z);this.sm+=m;this.smm+=m*m;
+    if(ra!=null&&Number.isFinite(ra)&&Number.isFinite(rb)&&Number.isFinite(rg)){this.sg+=ra*ra+rb*rb+rg*rg;this.ng++;}
+    this.motionN++;
+  }
+  _flush(){
+    const i=this.cur,n=this.n,C=this.ch;
+    if(n){const mu=this.sm/n;C.ax.set(i,this.sx/n);C.ay.set(i,this.sy/n);C.az.set(i,this.sz/n);
+      C.act.set(i,Math.sqrt(Math.max(0,this.smm/n-mu*mu)));C.gyr.set(i,this.ng?Math.sqrt(this.sg/this.ng):NaN);C.cnt.set(i,n);}
+    this._z();
+  }
+  audio(t,db,lf){const i=Math.floor((t-this.t0)*FS);if(i<0)return;this.ch.db.set(i,db);this.ch.lf.set(i,lf);}
+  finish(){if(this.cur>=0&&this.n)this._flush();}
+  get length(){return this.ch.cnt.len;}
+  data(a=0,b=this.length){const o={};for(const k of KEYS)o[k]=this.ch[k].slice(a,b);return o;}
+}
+
+// ---------- Traitement du signal ----------
+function fillGaps(x,ok){
+  const n=x.length,y=new Float64Array(n);let last=-1;
+  for(let i=0;i<n;i++){if(!ok[i])continue;
+    if(last<i-1){for(let j=last+1;j<i;j++)y[j]=last>=0?x[last]+(x[i]-x[last])*(j-last)/(i-last):x[i];}
+    y[i]=x[i];last=i;}
+  if(last>=0)for(let j=last+1;j<n;j++)y[j]=x[last];
+  return y;
+}
+function movAvg(x,L){const n=x.length,ps=new Float64Array(n+1);for(let i=0;i<n;i++)ps[i+1]=ps[i]+x[i];const h=L>>1,y=new Float64Array(n);for(let i=0;i<n;i++){const a=Math.max(0,i-h),b=Math.min(n,i+h+1);y[i]=(ps[b]-ps[a])/(b-a);}return y;}
+// Butterworth d'ordre 2 (biquad), appliqué aller-retour : phase nulle, aucun retard
+function biquad(type,fc,fs){const w=2*Math.PI*fc/fs,c=Math.cos(w),al=Math.sin(w)/(2*Math.SQRT1_2),a0=1+al;
+  const b=type==='lp'?[(1-c)/2,1-c,(1-c)/2]:[(1+c)/2,-(1+c),(1+c)/2];return [b[0]/a0,b[1]/a0,b[2]/a0,-2*c/a0,(1-al)/a0];}
+function lfilt(x,k,type){const[b0,b1,b2,a1,a2]=k,n=x.length,y=new Float64Array(n);let x1=x[0],x2=x[0],y1=type==='lp'?x[0]:0,y2=y1;
+  for(let i=0;i<n;i++){const v=b0*x[i]+b1*x1+b2*x2-a1*y1-a2*y2;x2=x1;x1=x[i];y2=y1;y1=v;y[i]=v;}return y;}
+function filtfilt(x,type,fc,fs){const n=x.length;if(n<4)return Float64Array.from(x);const k=biquad(type,fc,fs),p=Math.min(n-2,Math.round(3*fs/fc));
+  const e=new Float64Array(n+2*p);for(let i=0;i<p;i++){e[i]=2*x[0]-x[p-i];e[n+p+i]=2*x[n-1]-x[n-2-i];}for(let i=0;i<n;i++)e[p+i]=x[i];
+  let y=lfilt(e,k,type);y.reverse();y=lfilt(y,k,type);y.reverse();return y.slice(p,p+n);}
+// Amplitude crête à crête sur une fenêtre centrée (files monotones)
+function slidingRange(x,w){const n=x.length,h=w>>1,out=new Float64Array(n),qa=new Int32Array(n),qb=new Int32Array(n);let ha=0,ta=0,hb=0,tb=0,j=0;
+  for(let i=0;i<n;i++){const hi=Math.min(n-1,i+h);
+    while(j<=hi){while(ta>ha&&x[qa[ta-1]]<=x[j])ta--;qa[ta++]=j;while(tb>hb&&x[qb[tb-1]]>=x[j])tb--;qb[tb++]=j;j++;}
+    const lo=i-h;while(qa[ha]<lo)ha++;while(qb[hb]<lo)hb++;out[i]=x[qa[ha]]-x[qb[hb]];}
+  return out;}
+function angleDeg(ax,ay,az,bx,by,bz){const d=(ax*bx+ay*by+az*bz)/((Math.hypot(ax,ay,az)*Math.hypot(bx,by,bz))||1);return Math.acos(Math.max(-1,Math.min(1,d)))*180/Math.PI;}
+// Position depuis la gravité. Téléphone écran vers le haut, micro (bas) vers la tête :
+// z > 0 sur le dos ; x positif = côté droit du dormeur vers le haut = couché sur le côté gauche.
+function postureOf(gx,gy,gz){const m=Math.hypot(gx,gy,gz)||1;if(Math.abs(gy)/m>0.7)return 4;const roll=Math.atan2(gx,gz)*180/Math.PI,a=Math.abs(roll);if(a<=45)return 0;if(a>=135)return 3;return roll>0?1:2;}
+
+function detectBreaths(r,bad){
+  const n=r.length,sq=new Float64Array(n);for(let i=0;i<n;i++)sq[i]=r[i]*r[i];
+  const ms=movAvg(sq,30*FS+1),out=[];let state=0,lastUp=-1,mx=-Infinity,mn=Infinity;
+  for(let i=0;i<n;i++){
+    if(bad[i]){state=0;lastUp=-1;continue;}
+    const h=0.25*Math.sqrt(ms[i]),v=r[i];
+    if(v>mx)mx=v;if(v<mn)mn=v;
+    if(state<=0&&v>h){
+      if(state===-1&&lastUp>=0){const T=(i-lastUp)/FS;if(T>=1.5&&T<=15)out.push({i:lastUp,T,amp:mx-mn});}
+      lastUp=i;mx=v;mn=v;state=1;
+    }else if(state===1&&v<-h)state=-1;
+  }
+  return out;
+}
+
+// Chaîne commune : validité, gravité, position, mouvement, signal respiratoire, enveloppe par seconde
+function respPipeline(D){
+  const N=D.cnt.length,S=Math.floor(N/FS);
+  const ok=new Uint8Array(N);let nOk=0;
+  for(let i=0;i<N;i++)if(D.cnt[i]>0&&Number.isFinite(D.ax[i])&&Number.isFinite(D.ay[i])&&Number.isFinite(D.az[i])){ok[i]=1;nOk++;}
+  if(S<20||nOk<20*FS)return null;
+  const X=fillGaps(D.ax,ok),Y=fillGaps(D.ay,ok),Z=fillGaps(D.az,ok);
+  const secValid=new Uint8Array(S);
+  for(let s=0;s<S;s++){let c=0;for(let i=s*FS;i<(s+1)*FS;i++)c+=ok[i];secValid[s]=c>=7?1:0;}
+  const gx=movAvg(X,10*FS+1),gy=movAvg(Y,10*FS+1),gz=movAvg(Z,10*FS+1);
+  const m1=new Float64Array(S*3);
+  for(let s=0;s<S;s++){let a=0,b=0,c=0;for(let i=s*FS;i<(s+1)*FS;i++){a+=X[i];b+=Y[i];c+=Z[i];}m1[3*s]=a/FS;m1[3*s+1]=b/FS;m1[3*s+2]=c/FS;}
+  const posture=new Int8Array(S);
+  for(let s=0;s<S;s++){const i=s*FS+5;posture[s]=secValid[s]?postureOf(gx[i],gy[i],gz[i]):-1;}
+  // Seuils de mouvement adaptatifs (le bruit du capteur et le battement cardiaque varient selon le téléphone)
+  const actS=[],gyrS=[];
+  for(let i=0;i<N;i+=7)if(ok[i]){actS.push(D.act[i]);if(Number.isFinite(D.gyr[i]))gyrS.push(D.gyr[i]);}
+  const thrA=Math.max(0.25,6*(pct(actS,0.5)||0));
+  const gm=gyrS.length>N/20?pct(gyrS,0.5):NaN;
+  const thrG=Number.isFinite(gm)?Math.max(4,6*gm):Infinity;
+  const mov0=new Uint8Array(S);
+  for(let s=0;s<S;s++){
+    for(let i=s*FS;i<(s+1)*FS;i++)if(ok[i]&&(D.act[i]>thrA||D.gyr[i]>thrG)){mov0[s]=1;break;}
+    if(!mov0[s]&&s>=2&&s<S-2&&secValid[s-2]&&secValid[s+2]&&angleDeg(m1[3*s-6],m1[3*s-5],m1[3*s-4],m1[3*s+6],m1[3*s+7],m1[3*s+8])>8)mov0[s]=1;
+  }
+  const movS=new Uint8Array(S);
+  for(let s=0;s<S;s++)if(mov0[s])for(let k=Math.max(0,s-1);k<=Math.min(S-1,s+1);k++)movS[k]=1;
+  // Segments : nouvelle ligne de base après changement d'orientation (> 20°) ou trou de données (≥ 10 s)
+  const seg=new Int32Array(S);let id=0,inCh=false,inv=0;
+  for(let s=0;s<S;s++){
+    const a=s-8,b=s+8;
+    const ch=a>=0&&b<S&&angleDeg(gx[a*FS+5],gy[a*FS+5],gz[a*FS+5],gx[b*FS+5],gy[b*FS+5],gz[b*FS+5])>20;
+    if(ch&&!inCh)id++;inCh=ch;
+    if(!secValid[s])inv++;else{if(inv>=10)id++;inv=0;}
+    seg[s]=id;
+  }
+  // Signal respiratoire : gravité retirée, mouvements interpolés, passe-bande 0,08–0,6 Hz à phase nulle
+  const bad=new Uint8Array(N),good=new Uint8Array(N);
+  for(let i=0;i<N;i++){const s=Math.min(S-1,(i/FS)|0);bad[i]=(!ok[i]||movS[s])?1:0;good[i]=1-bad[i];}
+  const F=[[X,gx],[Y,gy],[Z,gz]].map(([v,g])=>{const d=new Float64Array(N);for(let i=0;i<N;i++)d[i]=v[i]-g[i];return filtfilt(filtfilt(fillGaps(d,good),'hp',0.08,FS),'lp',0.6,FS);});
+  // Projection sur l'axe principal (ACP locale, fenêtres de 90 s) : meilleur rapport signal/bruit
+  const r=new Float64Array(N),E=30*FS;let v=[1/Math.sqrt(3),1/Math.sqrt(3),1/Math.sqrt(3)],first=true;
+  for(let e0=0;e0<N;e0+=E){
+    const a=Math.max(0,e0-30*FS),b=Math.min(N,e0+E+30*FS);
+    const C=[0,0,0,0,0,0];let cn=0;
+    for(let i=a;i<b;i++){if(bad[i])continue;const p=F[0][i],q=F[1][i],w=F[2][i];C[0]+=p*p;C[1]+=p*q;C[2]+=p*w;C[3]+=q*q;C[4]+=q*w;C[5]+=w*w;cn++;}
+    if(cn>10*FS){
+      if(first){const d=[C[0],C[3],C[5]];const k=d.indexOf(Math.max(...d));v=[0,0,0];v[k]=1;first=false;}
+      let u=v.slice();
+      for(let it=0;it<30;it++){const nu=[C[0]*u[0]+C[1]*u[1]+C[2]*u[2],C[1]*u[0]+C[3]*u[1]+C[4]*u[2],C[2]*u[0]+C[4]*u[1]+C[5]*u[2]];const nn=Math.hypot(...nu)||1;u=nu.map(z=>z/nn);}
+      if(u[0]*v[0]+u[1]*v[1]+u[2]*v[2]<0)u=u.map(z=>-z);
+      v=u;
+    }
+    for(let i=e0;i<Math.min(N,e0+E);i++)r[i]=v[0]*F[0][i]+v[1]*F[1][i]+v[2]*F[2][i];
+  }
+  const breaths=detectBreaths(r,bad);
+  const Ts=breaths.map(b=>b.T),Tmed=Ts.length>=10?pct(Ts,0.5):4;
+  const Wb=Math.min(8,Math.max(3,1.25*Tmed)); // fenêtre ≈ une respiration et quart
+  const w=2*Math.round(Wb*FS/2)+1,p2p=slidingRange(r,w);
+  const psb=new Int32Array(N+1);for(let i=0;i<N;i++)psb[i+1]=psb[i]+bad[i];
+  const env=new Float32Array(S),envOk=new Uint8Array(S);
+  for(let s=0;s<S;s++){const c=Math.min(N-1,s*FS+5);env[s]=p2p[c];const a=Math.max(0,c-(w>>1)),b=Math.min(N,c+(w>>1)+1);envOk[s]=psb[b]-psb[a]===0?1:0;}
+  return {N,S,ok,secValid,posture,movS,seg,r,breaths,Tmed,Wb,env,envOk,thrA,thrG,gyro:Number.isFinite(thrG),validFrac:nOk/N};
+}
+
+// Son : plancher de bruit adaptatif, ronflements (énergie 70–800 Hz, durée 0,3–3,5 s, rythme respiratoire)
+function audioFeatures(D,S){
+  if(!D.db||!D.lf)return null;
+  const n=Math.min(D.db.length,S*FS),db=D.db,lf=D.lf;let fin=0;
+  for(let i=0;i<n;i++)if(Number.isFinite(db[i]))fin++;
+  if(fin<n*0.3)return null;
+  const B=30*FS,nb=Math.ceil(n/B),low=new Float64Array(nb).fill(NaN);
+  for(let b=0;b<nb;b++)low[b]=pct(db.subarray(b*B,Math.min(n,(b+1)*B)),0.2);
+  const floor=new Float64Array(nb);
+  for(let b=0;b<nb;b++){const f=pct(low.subarray(Math.max(0,b-5),Math.min(nb,b+6)),0.5);floor[b]=Number.isFinite(f)?f:-60;}
+  const fl=i=>floor[Math.min(nb-1,(i/B)|0)];
+  const eps=[];let a=-1,last=-1,gap=0,peak=-Infinity;
+  const endEp=()=>{const dur=(last-a+1)/FS;if(dur>=0.3&&dur<=3.5)eps.push({a,b:last,peak});a=-1;gap=0;};
+  for(let i=0;i<n;i++){
+    const on=Number.isFinite(db[i])&&db[i]>=fl(i)+8&&lf[i]>=0.6;
+    if(on){if(a<0){a=i;peak=-Infinity;}gap=0;last=i;if(db[i]>peak)peak=db[i];}
+    else if(a>=0&&++gap>1)endEp();
+  }
+  if(a>=0)endEp();
+  const conf=[];
+  for(let k=0;k<eps.length;k++){const pv=k>0?(eps[k].a-eps[k-1].a)/FS:1e9,nx=k<eps.length-1?(eps[k+1].a-eps[k].a)/FS:1e9;if((pv>=2&&pv<=12)||(nx>=2&&nx<=12))conf.push(eps[k]);}
+  const snoring=new Uint8Array(S),maxDb=new Float32Array(S).fill(NaN),meanDb=new Float32Array(S).fill(NaN),floorS=new Float32Array(S);
+  for(let s=0;s<S;s++){let mx=-Infinity,sm=0,c=0;for(let i=s*FS;i<Math.min(n,(s+1)*FS);i++)if(Number.isFinite(db[i])){if(db[i]>mx)mx=db[i];sm+=db[i];c++;}if(c){maxDb[s]=mx;meanDb[s]=sm/c;}floorS[s]=fl(s*FS);}
+  for(let k=0;k<conf.length;k++){
+    const e=conf[k],nx=conf[k+1];
+    const to=nx&&(nx.a-e.a)/FS<=12?nx.b:e.b;
+    for(let s=(e.a/FS)|0;s<=Math.min(S-1,(to/FS)|0);s++)snoring[s]=1;
+  }
+  return {snoring,maxDb,meanDb,floorS,conf};
+}
+
+// Calibration : amplitude respiratoire normale et bruit de fond pendant le souffle retenu
+function analyzeCheck(D,ph){
+  const P=respPipeline(D);
+  if(!P)return {ok:false,reason:"Pas assez de données du capteur de mouvement."};
+  const sel=(a,b)=>{const v=[];for(let s=a;s<Math.min(b,P.S);s++)if(P.envOk[s])v.push(P.env[s]);return v;};
+  const vb=sel(ph.breathe[0],ph.breathe[1]),vh=sel(ph.hold[0],ph.hold[1]);
+  if(vb.length<15||vh.length<6)return {ok:false,reason:"Mouvement détecté pendant la calibration. Restez immobile et recommencez."};
+  const base=pct(vb,0.5),noise=pct(vh,0.5),snr=base/Math.max(noise,1e-4);
+  const br=P.breaths.filter(b=>b.i/FS>=ph.breathe[0]&&b.i/FS<ph.breathe[1]);
+  const rr=br.length>=4?60/pct(br.map(b=>b.T),0.5):NaN;
+  return {ok:true,base,noise,snr,rr};
+}
+
+function analyzeNight(D,cal){
+  const durSec=Math.round(D.cnt.length/FS),notes=[];
+  const P=respPipeline(D);
+  if(!P)return {version:2,durSec,empty:true,events:[],idx:null,notes:["Le capteur de mouvement n'a pas fourni assez de données : aucune analyse possible."]};
+  const {S,env,envOk,movS,secValid,posture,seg,Wb}=P;
+  // Bruit de fond : mesuré à la calibration si possible, sinon estimation prudente
+  const calOk=!!(cal&&cal.snr>=2.5&&cal.noise>0);
+  let noiseP,noiseQ;
+  if(calOk){noiseP=cal.noise;noiseQ=cal.noise;}
+  else{const g=[];for(let s=0;s<S;s++)if(envOk[s]&&!movS[s])g.push(env[s]);noiseQ=0.006;noiseP=Math.min(0.02,Math.max(0.006,pct(g,0.02)||0.006));
+    notes.push("Pas de calibration récente : le seuil de pause est prudent, et des pauses peuvent ne pas être comptées. Faites la calibration chaque soir, une fois installé.");}
+  const A=audioFeatures(D,S);
+  if(!A)notes.push("Pas de son exploitable (micro refusé ou indisponible). Les ronflements et les pauses sonores n'ont pas été analysés, ce qui réduit la détection des apnées obstructives.");
+  // Ligne de base AASM : amplitude de la respiration stable des 2 minutes précédentes.
+  // 75e centile = proche des plus grandes respirations, robuste aux événements en série.
+  const base=new Float32Array(S);
+  for(let s=0;s<S;s+=5){
+    const vals=[];for(let k=Math.max(0,s-120);k<=s-3;k++)if(seg[k]===seg[s]&&envOk[k]&&!movS[k]&&secValid[k])vals.push(env[k]);
+    const b=vals.length>=30?pct(vals,0.75):0;
+    for(let j=s;j<Math.min(S,s+5);j++)base[j]=seg[j]===seg[s]?b:0;
+  }
+  const scorable=s=>secValid[s]&&base[s]>=3*noiseQ;
+  // Sommeil probable par époques de 30 s (actimétrie simplifiée)
+  const nE=Math.ceil(S/30),wake=new Uint8Array(nE),epValid=new Uint8Array(nE),mE=new Int16Array(nE);
+  for(let e=0;e<nE;e++){let m=0,v=0,up=0,c=0;for(let s=e*30;s<Math.min(S,e*30+30);s++){c++;m+=movS[s];v+=secValid[s];if(posture[s]===4)up++;}mE[e]=m;epValid[e]=v>=c*0.5?1:0;wake[e]=up>c/2?1:0;}
+  for(let e=0;e<nE;e++){let sum=0;for(let k=Math.max(0,e-5);k<=Math.min(nE-1,e+4);k++)sum+=mE[k];if(mE[e]>=15||sum>=45)wake[e]=1;}
+  let onset=-1;{let run=0;for(let e=0;e<nE;e++){if(!wake[e]&&epValid[e]){if(++run>=20){onset=e-19;break;}}else run=0;}}
+  if(onset<0){onset=nE;for(let e=0;e<nE;e++)if(!wake[e]&&epValid[e]){onset=e;break;}}
+  for(let e=0;e<Math.min(onset,nE);e++)wake[e]=1;
+  const asleep=s=>!wake[(s/30)|0]&&epValid[(s/30)|0];
+  // ---------- Détection des événements ----------
+  const LOW=0.7,events=[];let discarded=0,rejected=0;
+  const usable=s=>secValid[s]&&envOk[s]&&!movS[s];
+  const close=R=>{
+    const len=R.s1-R.s0+1,dur=len+Wb; // l'enveloppe centrée raccourcit l'événement d'environ une fenêtre
+    if(dur<10)return;
+    if(dur>120){discarded++;return;}
+    const B=R.B,pThr=Math.min(0.35*B,Math.max(0.10*B,1.5*noiseP));
+    let Pk=0,cur=0,minR=9;
+    for(let s=R.s0;s<=R.s1;s++){if(env[s]<=pThr){cur++;if(cur>Pk)Pk=cur;}else cur=0;minR=Math.min(minR,env[s]/B);}
+    const kind=Pk>0&&Pk+Wb>=10?'absent':'reduit';
+    const t0=R.s0+0.5-Wb/2,t1=R.s1+0.5+Wb/2,e1=Math.floor(t1);
+    let mov=false;for(let s=Math.max(R.s1,e1-3);s<=Math.min(S-1,e1+10);s++)if(movS[s]){mov=true;break;}
+    let recov=false;for(let s=R.s1+1;s<=Math.min(S-1,R.s1+15);s++)if(envOk[s]&&env[s]>=1.3*B){recov=true;break;}
+    let loud=false,snoreBefore=false;
+    if(A){
+      let mx=-Infinity;for(let s=Math.max(0,e1-2);s<=Math.min(S-1,e1+8);s++)if(A.maxDb[s]>mx)mx=A.maxDb[s];
+      // Reprise bruyante = son nettement plus fort que pendant l'événement (et pas un simple ronflement qui continue)
+      const during=[];for(let s=R.s0;s<=R.s1;s++)if(Number.isFinite(A.maxDb[s]))during.push(A.maxDb[s]);
+      const dMax=during.length?pct(during,0.75):-Infinity;
+      loud=mx>=A.floorS[Math.min(S-1,e1)]+15&&mx>=dMax+8;
+      let sc=0;for(let s=Math.max(0,Math.floor(t0)-60);s<Math.max(0,Math.floor(t0));s++)sc+=A.snoring[s];
+      snoreBefore=sc>=10;
+    }
+    // Apnée : comptée telle quelle. Réduction : comptée seulement avec un marqueur d'éveil (substitut du critère AASM)
+    if(kind==='reduit'&&!(mov||recov||loud)){rejected++;return;}
+    const pattern=snoreBefore&&(loud||mov||kind==='reduit')?'obs':(kind==='absent'&&!snoreBefore&&!loud&&!mov?'cen':'');
+    events.push({t0:Math.max(0,Math.round(t0)),dur:Math.round(dur),kind,mov,recov,loud,snoreBefore,pattern,post:posture[R.s0],minR:+minR.toFixed(2),s0:R.s0});
+  };
+  let run=null;
+  for(let s=0;s<S;s++){
+    if(!run){if(usable(s)&&base[s]>=3*noiseQ&&env[s]<=LOW*base[s])run={s0:s,s1:s,B:base[s],gap:0};}
+    else if(usable(s)&&env[s]<=LOW*run.B){run.s1=s;run.gap=0;}
+    else if(!usable(s)||++run.gap>=2){close(run);run=null;}
+  }
+  if(run)close(run);
+  // Pauses sonores : ronflement régulier → silence de 10 à 90 s → reprise forte, confirmée par un mouvement ou une reprise ample
+  if(A){
+    const C=A.conf;
+    for(let k=1;k<C.length;k++){
+      const p=C[k-1],q=C[k],t1=(p.b+1)/FS,t2=q.a/FS,sil=t2-t1;
+      if(sil<10||sil>90)continue;
+      let cnt=0;for(let j=k-1;j>=0&&C[j].a>=p.a-30*FS;j--)cnt++;
+      if(cnt<3)continue;
+      const prevPk=pct(C.slice(Math.max(0,k-5),k).map(e=>e.peak),0.5),s2=Math.min(S-1,Math.floor(t2)),s1=Math.floor(t1);
+      if(!(q.peak>=A.floorS[s2]+15||q.peak>=prevPk+4))continue;
+      let mov=false;for(let s=Math.max(0,s2-3);s<=Math.min(S-1,s2+10);s++)if(movS[s]){mov=true;break;}
+      const Bs=base[Math.min(S-1,s1)];let recov=false;
+      if(Bs>0)for(let s=s2;s<=Math.min(S-1,s2+12);s++)if(envOk[s]&&env[s]>=1.3*Bs){recov=true;break;}
+      if(!(mov||recov))continue;
+      let mid=false,vc=0;for(let s=Math.ceil(t1);s<s2;s++){if(s<s2-3&&movS[s])mid=true;vc+=secValid[s];}
+      if(mid||vc<0.8*sil)continue;
+      if(events.some(ev=>ev.t0<t2&&ev.t0+ev.dur>t1))continue;
+      events.push({t0:Math.round(t1),dur:Math.round(sil),kind:'acoustique',mov,recov,loud:true,snoreBefore:true,pattern:'obs',post:posture[s1],minR:null,s0:s1});
+    }
+  }
+  events.sort((a,b)=>a.t0-b.t0);
+  const counted=events.filter(ev=>asleep(ev.s0)&&(ev.kind==='acoustique'?secValid[ev.s0]:scorable(ev.s0)));
+  const excluded=events.length-counted.length;
+  // ---------- Synthèse ----------
+  let analysisSec=0,sleepSec=0,snoreSec=0,validSec=0;const postT=[0,0,0,0,0],postE=[0,0,0,0,0];
+  for(let s=0;s<S;s++){validSec+=secValid[s];if(!asleep(s))continue;sleepSec++;if(A&&A.snoring[s])snoreSec++;if(scorable(s)){analysisSec++;if(posture[s]>=0)postT[posture[s]]++;}}
+  for(const ev of counted)if(ev.post>=0)postE[ev.post]++;
+  const idx=analysisSec>=3600?counted.length/(analysisSec/3600):null;
+  const idxOf=(E,T)=>T>=1200?E/(T/3600):null;
+  const supIdx=idxOf(postE[0],postT[0]),nsT=postT[1]+postT[2]+postT[3],nsIdx=idxOf(postE[1]+postE[2]+postE[3],nsT);
+  const posa=supIdx!=null&&nsIdx!=null&&supIdx>=5&&supIdx>=2*nsIdx;
+  const brS=P.breaths.filter(b=>asleep(Math.min(S-1,(b.i/FS)|0))).map(b=>60/b.T);
+  const rr=brS.length>=30?pct(brS,0.5):null;
+  const ratio=[],snore=[],post=[],wk=[],val=[];
+  for(let e=0;e<nE;e++){
+    let mn=1.5,sn=0,c=0;const pc=[0,0,0,0,0];
+    for(let s=e*30;s<Math.min(S,e*30+30);s++){c++;if(envOk[s]&&base[s]>0)mn=Math.min(mn,env[s]/base[s]);if(A)sn+=A.snoring[s];if(posture[s]>=0)pc[posture[s]]++;}
+    const mp=Math.max(...pc);
+    ratio.push(+mn.toFixed(2));snore.push(c?+(sn/c).toFixed(2):0);post.push(mp>0?pc.indexOf(mp):-1);wk.push(wake[e]);val.push(epValid[e]);
+  }
+  const validPct=validSec/Math.max(1,S),scorablePct=sleepSec?analysisSec/sleepSec:0;
+  if(validPct<0.9)notes.push(`Données manquantes pendant ${Math.round((1-validPct)*100)} % de la nuit (écran éteint, page en arrière-plan ou capteur interrompu).`);
+  if(sleepSec>1800&&scorablePct<0.7)notes.push(`Signal respiratoire trop faible pendant ${Math.round((1-scorablePct)*100)} % du sommeil probable : téléphone mal placé ou mal tenu ?`);
+  if(idx==null)notes.push("Moins d'une heure de sommeil probable analysable : pas d'indice calculé.");
+  else if(analysisSec<4*3600)notes.push("Moins de 4 heures de sommeil probable analysable : l'indice est fragile. Une nuit complète donne un résultat plus représentatif.");
+  if(discarded)notes.push(`${discarded} baisse(s) de signal de plus de 2 minutes ignorée(s) : téléphone déplacé ou desserré ?`);
+  if(rr!=null&&(rr<8||rr>25))notes.push(`Fréquence respiratoire médiane inhabituelle (${rr.toFixed(0)}/min) : le signal capte peut-être autre chose que la respiration.`);
+  if(postT[0]+nsT>0&&postT[0]/(postT[0]+nsT)>0.95&&idx!=null)notes.push("Presque toute la nuit s'est passée sur le dos, la position où les apnées obstructives sont souvent les plus fréquentes : l'indice peut être plus élevé que d'habitude.");
+  return {version:2,durSec,analysisSec,sleepSec,onsetSec:Math.min(onset,nE)*30,events:counted,excluded,rejected,discarded,idx,
+    nAbsent:counted.filter(e=>e.kind==='absent').length,nReduit:counted.filter(e=>e.kind==='reduit').length,nAcou:counted.filter(e=>e.kind==='acoustique').length,
+    snorePct:A&&sleepSec?snoreSec/sleepSec*100:null,rr,postT,postE,supIdx,nsIdx,posa,
+    timeline:{ratio,snore,post,wake:wk,valid:val},notes,
+    quality:{validPct,scorablePct,calUsed:calOk,noise:noiseP,Wb:+Wb.toFixed(1),gyro:P.gyro,audio:!!A}};
+}
+// ==ENGINE END==
+
+// ==================== Interface et capteurs ====================
+const $=s=>document.querySelector(s);
+const SCREENS=['home','check','night','busy','report'];
+function show(n){SCREENS.forEach(s=>{$('#s-'+s).hidden=(s!==n);});document.body.classList.toggle('night',n==='night');window.scrollTo(0,0);}
+const pad=n=>String(n).padStart(2,'0');
+const fmtDur=s=>{s=Math.max(0,Math.round(s));return pad(Math.floor(s/3600))+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60);};
+const fmtHM=s=>{s=Math.max(0,Math.round(s/60));return Math.floor(s/60)+'h'+pad(s%60);};
+const fmtClock=ms=>{const d=new Date(ms);return pad(d.getHours())+':'+pad(d.getMinutes());};
+const fmtDate=ms=>new Date(ms).toLocaleDateString('fr-CA',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+// ---------- Stockage (IndexedDB : signaux par minute + résultats) ----------
+const DB={db:null};
+function idbOpen(){return new Promise(res=>{try{const q=indexedDB.open('apnee',1);
+  q.onupgradeneeded=()=>{const d=q.result;if(!d.objectStoreNames.contains('nights'))d.createObjectStore('nights',{keyPath:'id'});if(!d.objectStoreNames.contains('chunks'))d.createObjectStore('chunks',{keyPath:['night','seq']});};
+  q.onsuccess=()=>{DB.db=q.result;res(true);};q.onerror=()=>res(false);}catch(e){res(false);}});}
+function idb(store,mode,f){return new Promise((res,rej)=>{if(!DB.db)return rej(new Error('IndexedDB indisponible'));let r;try{const t=DB.db.transaction(store,mode);r=f(t.objectStore(store));t.oncomplete=()=>res(r?r.result:undefined);t.onerror=t.onabort=()=>rej(t.error);}catch(e){rej(e);}});}
+const krange=id=>IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]);
+const putNight=n=>idb('nights','readwrite',s=>s.put(n));
+const getNights=()=>idb('nights','readonly',s=>s.getAll()).catch(()=>[]);
+const putChunk=c=>idb('chunks','readwrite',s=>s.put(c));
+const getChunks=id=>idb('chunks','readonly',s=>s.getAll(krange(id)));
+const delChunks=id=>idb('chunks','readwrite',s=>s.delete(krange(id)));
+const delNight=id=>idb('nights','readwrite',s=>s.delete(id));
+function assemble(chunks){let n=0;for(const c of chunks)n=Math.max(n,c.from+c.cnt.length);const D={};for(const k of KEYS)D[k]=new Float32Array(n).fill(NaN);for(const c of chunks)for(const k of KEYS)if(c[k])D[k].set(c[k],c.from);return D;}
+function loadCal(){try{return JSON.parse(localStorage.getItem('apnee_cal')||'null');}catch(e){return null;}}
+function saveCal(c){try{localStorage.setItem('apnee_cal',JSON.stringify(c));}catch(e){}}
+
+// ---------- Capteurs ----------
+const L={rec:null,live:null,night:null,running:false,saveTimer:null,uiTimer:null,audio:null,wake:null,lastSaved:0,seq:0,lastSaveMs:0,saveErr:false,hidden:[],hiddenAt:null,micOk:false,lastN:0};
+class LiveWave{ // filtre causal simple, pour l'affichage seulement
+  constructor(){this.f=null;this.s=null;this.v=[1e-6,1e-6,1e-6];this.band=[0,0,0];this.last=performance.now()/1000;}
+  push(x,y,z){const t=performance.now()/1000,dt=Math.min(0.2,Math.max(0.001,t-this.last));this.last=t;const v=[x,y,z];
+    if(!this.f){this.f=v.slice();this.s=v.slice();return;}
+    const af=dt/(0.25+dt),as=dt/(2.5+dt);
+    for(let i=0;i<3;i++){this.f[i]+=af*(v[i]-this.f[i]);this.s[i]+=as*(v[i]-this.s[i]);const b=this.f[i]-this.s[i];this.band[i]=b;this.v[i]+=0.002*(b*b-this.v[i]);}}
+  value(){let k=0;for(let i=1;i<3;i++)if(this.v[i]>this.v[k])k=i;return this.band[k];}
+}
+function onMotion(e){
+  const a=e.accelerationIncludingGravity;if(!a||a.x==null)return;
+  const r=e.rotationRate,t=performance.now()/1000;
+  if(L.rec)L.rec.motion(t,a.x,a.y,a.z,r?r.alpha:null,r?r.beta:null,r?r.gamma:null);
+  if(L.live)L.live.push(a.x,a.y,a.z);
+}
+async function getWake(){try{if('wakeLock' in navigator)L.wake=await navigator.wakeLock.request('screen');}catch(e){}}
+document.addEventListener('visibilitychange',()=>{
+  if(!L.running)return;
+  if(document.hidden)L.hiddenAt=Date.now();
+  else{if(L.hiddenAt){const s=(Date.now()-L.hiddenAt)/1000;if(s>3)L.hidden.push(s);L.hiddenAt=null;}getWake();}
+});
+async function startAudio(){
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const AC=window.AudioContext||window.webkitAudioContext,ctx=new AC();await ctx.resume();
+    const src=ctx.createMediaStreamSource(stream),an=ctx.createAnalyser();an.fftSize=4096;an.smoothingTimeConstant=0;src.connect(an);
+    const td=new Float32Array(an.fftSize),fd=new Float32Array(an.frequencyBinCount),hz=ctx.sampleRate/an.fftSize;
+    const i70=Math.ceil(70/hz),i800=Math.floor(800/hz),i4k=Math.min(fd.length,Math.floor(4000/hz));
+    const timer=setInterval(()=>{
+      an.getFloatTimeDomainData(td);an.getFloatFrequencyData(fd);
+      let s=0;for(let i=0;i<td.length;i++)s+=td[i]*td[i];
+      const db=10*Math.log10(s/td.length+1e-12);
+      let lo=0,all=0;for(let i=i70;i<i4k;i++){const p=Math.pow(10,fd[i]/10);all+=p;if(i<i800)lo+=p;}
+      if(L.rec)L.rec.audio(performance.now()/1000,db,all>0?lo/all:0);
+    },100);
+    L.audio={stream,ctx,timer};L.micOk=true;
+  }catch(e){L.micOk=false;}
+}
+function stopAudio(){const A=L.audio;if(!A)return;clearInterval(A.timer);try{A.stream.getTracks().forEach(t=>t.stop());}catch(e){}try{A.ctx.close();}catch(e){}L.audio=null;}
+function cue(text){try{navigator.vibrate&&navigator.vibrate([250,120,250]);}catch(e){}
+  try{if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(text);u.lang='fr-CA';speechSynthesis.cancel();speechSynthesis.speak(u);}}catch(e){}}
+
+// ---------- Calibration ----------
+let chk=null;
+function startCheck(){
+  stopCheck();show('check');
+  $('#chk-live').hidden=false;$('#chk-result').hidden=true;$('#btn-check-night').hidden=true;$('#btn-check-redo').hidden=true;
+  const t0=performance.now()/1000;
+  L.rec=new Recorder(t0);L.live=new LiveWave();
+  window.addEventListener('devicemotion',onMotion);
+  const cv=$('#wave'),g=cv.getContext('2d'),buf=[];let phase=0;
+  chk={raf:0};
+  cue('Respirez normalement');
+  const draw=()=>{
+    const el=performance.now()/1000-t0;
+    if(el>=75){finishCheck();return;}
+    buf.push(L.live.value());if(buf.length>600)buf.shift();
+    g.clearRect(0,0,cv.width,cv.height);
+    g.strokeStyle='#26323f';g.beginPath();g.moveTo(0,cv.height/2);g.lineTo(cv.width,cv.height/2);g.stroke();
+    let sc=0.05;for(const v of buf)sc=Math.max(sc,Math.abs(v));
+    g.strokeStyle='#4fa3ff';g.lineWidth=2;g.beginPath();
+    buf.forEach((v,i)=>{const x=i/600*cv.width,y=cv.height/2-(v/sc)*cv.height*0.42;i?g.lineTo(x,y):g.moveTo(x,y);});g.stroke();
+    let ph,rem,hint;
+    if(el<40){ph='Respirez normalement';rem=40-el;hint='La courbe doit suivre votre respiration.';}
+    else if(el<60){ph='Retenez votre souffle';rem=60-el;hint="Après une expiration normale, sans bouger. La courbe doit s'aplatir.";if(phase===0){phase=1;cue('Expirez normalement, puis retenez votre souffle');}}
+    else{ph='Respirez normalement';rem=75-el;hint='Encore quelques secondes.';if(phase===1){phase=2;cue('Respirez');}}
+    $('#chk-phase').textContent=ph;$('#chk-count').textContent=Math.ceil(rem);$('#chk-hint').textContent=hint;
+    $('#chk-sensor').textContent=L.rec.motionN===0&&el>3?"Aucun signal du capteur de mouvement. Ouvrez la page directement dans Chrome (pas dans une fenêtre intégrée) et autorisez les capteurs de mouvement dans les paramètres du site.":'';
+    chk.raf=requestAnimationFrame(draw);
+  };
+  draw();
+}
+function stopCheck(){if(chk){cancelAnimationFrame(chk.raf);chk=null;}if(!L.running){window.removeEventListener('devicemotion',onMotion);L.rec=null;}L.live=null;}
+function finishCheck(){
+  cancelAnimationFrame(chk.raf);chk=null;window.removeEventListener('devicemotion',onMotion);
+  L.rec.finish();const D=L.rec.data();L.rec=null;L.live=null;
+  cue('Calibration terminée');
+  const R=analyzeCheck(D,{breathe:[8,38],hold:[46,56]});
+  $('#chk-live').hidden=true;const box=$('#chk-result');box.hidden=false;$('#btn-check-redo').hidden=false;
+  if(!R.ok){box.innerHTML=`<div class="card bad"><b>Calibration impossible</b><p class="mut">${esc(R.reason)}</p></div>`;return;}
+  let cls,title,txt;
+  if(R.snr>=10){cls='good';title='Excellent signal';txt="Le bruit de fond est inférieur à 10 % de la respiration : les pauses peuvent être repérées avec le critère AASM de 90 %.";}
+  else if(R.snr>=4){cls='good';title='Bon signal';txt=`Les pauses seront repérées à partir d'une chute d'environ ${Math.round(100-Math.min(35,150/R.snr))} %, plutôt qu'à 90 %, à cause du bruit de fond.`;}
+  else if(R.snr>=2.5){cls='warn';title='Signal moyen';txt="Serrez le maintien du téléphone et placez-le bien à plat sur le sternum, puis recommencez. Sinon, la nuit sera analysée avec un seuil prudent.";}
+  else{cls='bad';title='Signal insuffisant';txt="La respiration se distingue mal du bruit. Repositionnez le téléphone (bien à plat, mieux tenu) et recommencez.";}
+  const ok=R.snr>=2.5;
+  if(ok)saveCal({base:R.base,noise:R.noise,snr:R.snr,rr:R.rr,ms:Date.now()});
+  box.innerHTML=`<div class="card ${cls}"><b>${title}</b><p class="mut">${txt}</p>
+    <table><tr><td>Amplitude respiratoire</td><td>${R.base.toFixed(3).replace('.',',')} m/s²</td></tr>
+    <tr><td>Bruit pendant le souffle retenu</td><td>${R.noise.toFixed(3).replace('.',',')} m/s²</td></tr>
+    <tr><td>Rapport signal / bruit</td><td>${R.snr.toFixed(1).replace('.',',')}</td></tr>
+    <tr><td>Fréquence respiratoire</td><td>${Number.isFinite(R.rr)?R.rr.toFixed(0)+' /min':'–'}</td></tr></table></div>`;
+  $('#btn-check-night').hidden=!ok;
+}
+
+// ---------- Nuit ----------
+async function startNight(){
+  stopCheck();
+  const cal=loadCal(),calFresh=cal&&Date.now()-cal.ms<12*3600e3?cal:null;
+  L.rec=new Recorder(performance.now()/1000);
+  L.night={id:Date.now(),startMs:Date.now(),status:'recording',version:2,cal:calFresh,hasRaw:true};
+  Object.assign(L,{seq:0,lastSaved:0,lastSaveMs:0,saveErr:false,hidden:[],hiddenAt:null,running:true,lastN:0});
+  window.addEventListener('devicemotion',onMotion);
+  show('night');$('#night-status').textContent='Démarrage…';
+  try{await putNight(L.night);}catch(e){L.saveErr=true;}
+  await startAudio();await getWake();
+  L.saveTimer=setInterval(()=>saveChunk(false),60000);
+  L.uiTimer=setInterval(nightUi,1000);
+}
+function nightUi(){
+  const el=(Date.now()-L.night.startMs)/1000;$('#night-clock').textContent=fmtDur(el);
+  const n=L.rec?L.rec.motionN:0,rate=n-L.lastN;L.lastN=n;
+  let st;
+  if(n===0&&el>5)st='Aucun signal de mouvement : vérifiez la page';
+  else if(rate<5&&el>5)st='Capteur ralenti : gardez la page au premier plan';
+  else st='Enregistrement en cours'+(L.micOk?'':' (sans micro)');
+  $('#night-status').textContent=st;
+  $('#night-save').textContent=L.saveErr?'Sauvegarde impossible : ne fermez pas la page':(L.lastSaveMs?'Sauvegardé à '+fmtClock(L.lastSaveMs):'');
+}
+async function saveChunk(final){
+  if(!L.rec||!L.night)return;
+  const end=final?L.rec.length:Math.max(L.lastSaved,L.rec.length-20);
+  if(end<=L.lastSaved)return;
+  const c=Object.assign({night:L.night.id,seq:L.seq++,from:L.lastSaved},L.rec.data(L.lastSaved,end));
+  L.lastSaved=end;
+  try{await putChunk(c);L.lastSaveMs=Date.now();L.saveErr=false;}catch(e){L.saveErr=true;}
+}
+async function endNight(){
+  L.running=false;window.removeEventListener('devicemotion',onMotion);
+  clearInterval(L.saveTimer);clearInterval(L.uiTimer);stopAudio();
+  try{if(L.wake)L.wake.release();}catch(e){}
+  L.rec.finish();await saveChunk(true);
+  const D=L.rec.data();L.rec=null;
+  show('busy');await new Promise(r=>setTimeout(r,60));
+  const res=analyzeNight(D,L.night.cal);
+  if(L.hidden.length)res.notes.push(`L'écran s'est éteint ou la page est passée en arrière-plan ${L.hidden.length} fois (${Math.round(L.hidden.reduce((a,b)=>a+b,0)/60)} min au total).`);
+  const n=L.night;n.status='done';n.result=res;L.night=null;
+  try{await putNight(n);}catch(e){}
+  await pruneRaw();
+  showReport(n);
+}
+async function pruneRaw(){ // garde les signaux bruts des 3 dernières nuits seulement
+  const ns=(await getNights()).filter(n=>n.status==='done'&&n.hasRaw).sort((a,b)=>b.id-a.id);
+  for(const n of ns.slice(3)){try{await delChunks(n.id);n.hasRaw=false;await putNight(n);}catch(e){}}
+}
+async function recover(n){
+  show('busy');await new Promise(r=>setTimeout(r,60));
+  let ch=[];try{ch=await getChunks(n.id);}catch(e){}
+  const D=ch.length?assemble(ch):{ax:new Float32Array(0),ay:new Float32Array(0),az:new Float32Array(0),act:new Float32Array(0),gyr:new Float32Array(0),cnt:new Float32Array(0),db:null,lf:null};
+  const res=analyzeNight(D,n.cal);
+  res.notes.unshift("Nuit interrompue (page fermée ou rechargée) : analyse des données sauvegardées jusqu'à la dernière minute enregistrée.");
+  n.status='done';n.result=res;n.hasRaw=ch.length>0;
+  try{await putNight(n);}catch(e){}
+  showReport(n);
+}
+
+// ---------- Rapport ----------
+let current=null;
+const KIND={absent:'Pause (effort absent)',reduit:'Respiration réduite',acoustique:'Pause sonore'};
+function cat(i){if(i<5)return 'sous le seuil de 5';if(i<15)return 'dans la zone « légère » (5 à 15)';if(i<30)return 'dans la zone « modérée » (15 à 30)';return 'dans la zone « sévère » (30 et plus)';}
+function showReport(n){
+  current=n;const R=n.result;show('report');
+  $('#rep-date').textContent=fmtDate(n.startMs)+', début '+fmtClock(n.startMs);
+  $('#k-idx').textContent=R.idx==null?'–':R.idx.toFixed(1).replace('.',',');
+  $('#k-ev').textContent=R.events.length;
+  $('#k-ev-l').textContent=R.empty?'événements comptés':`comptés : ${R.nAbsent} pause(s), ${R.nReduit} réduction(s), ${R.nAcou} sonore(s)`;
+  $('#k-dur').textContent=fmtHM(R.durSec);
+  $('#k-ana').textContent=R.analysisSec==null?'–':fmtHM(R.analysisSec);
+  $('#k-snore').textContent=R.snorePct==null?'–':Math.round(R.snorePct)+' %';
+  $('#k-rr').textContent=R.rr==null?'–':R.rr.toFixed(0);
+  const v=$('#rep-verdict');
+  if(R.idx==null){v.className='card warn';v.innerHTML="<b>Pas d'estimation</b><p class='mut'>Il faut au moins une heure de sommeil probable avec un signal exploitable. Consultez les remarques plus bas.</p>";}
+  else{
+    v.className='card '+(R.idx<5?'good':R.idx<15?'warn':'bad');
+    v.innerHTML=`<b>${R.idx.toFixed(1).replace('.',',')} événements par heure, ${cat(R.idx)}.</b>
+    <p class='mut'>Les seuils 5, 15 et 30 sont ceux de l'indice d'apnées-hypopnées. Cette estimation n'est pas validée : elle peut se tromper dans les deux sens, en particulier pour les hypopnées, faute d'oxymètre.</p>
+    ${R.posa?`<p class='mut'><b>Profil positionnel :</b> ${R.supIdx.toFixed(1).replace('.',',')}/h sur le dos contre ${R.nsIdx.toFixed(1).replace('.',',')}/h hors du dos.</p>`:''}
+    <p class='mut'>Si vous ronflez fort, êtes somnolent le jour, ou si quelqu'un a observé des pauses respiratoires, parlez-en à un médecin, quel que soit ce résultat.</p>`;
+  }
+  drawTimeline(n);
+  // Position
+  const pos=$('#rep-pos');
+  if(R.postT){
+    const tot=R.postT.slice(0,4).reduce((a,b)=>a+b,0);
+    const rows=[0,1,2,3].filter(p=>R.postT[p]>0).map(p=>{const h=R.postT[p]/3600;const ix=R.postT[p]>=1200?(R.postE[p]/h).toFixed(1).replace('.',','):'–';return `<tr><td>${POST[p]}</td><td>${fmtHM(R.postT[p])} (${Math.round(R.postT[p]/Math.max(1,tot)*100)} %)</td><td>${R.postE[p]}</td><td>${ix}</td></tr>`;}).join('');
+    pos.innerHTML=rows?`<table><tr><th>Position</th><th>Temps</th><th>Év.</th><th>/h</th></tr>${rows}</table><p class="mut">Indice affiché seulement après 20 minutes dans la position. Si les côtés gauche et droit semblent inversés, le téléphone était posé tête-bêche.</p>`:"<p class='mut'>Pas de données de position.</p>";
+  }else pos.innerHTML='';
+  // Événements
+  const ev=$('#rep-events');
+  if(!R.events.length)ev.innerHTML="<p class='mut'>Aucun événement compté.</p>";
+  else{
+    const row=e=>{const p=[];
+      if(e.pattern==='obs')p.push("<span class='pill o'>obstructif probable</span>");
+      if(e.pattern==='cen')p.push("<span class='pill c'>central possible</span>");
+      if(e.mov)p.push("<span class='pill'>mouvement</span>");if(e.recov)p.push("<span class='pill'>reprise ample</span>");
+      if(e.loud&&e.kind!=='acoustique')p.push("<span class='pill'>bruit de reprise</span>");if(e.snoreBefore&&e.kind!=='acoustique')p.push("<span class='pill'>ronflait avant</span>");
+      if(e.post>=0)p.push(`<span class='pill'>${POST[e.post]}</span>`);
+      return `<tr><td>${fmtClock(n.startMs+e.t0*1000)}</td><td>${KIND[e.kind]}</td><td>${e.dur} s</td><td>${p.join('')}</td></tr>`;};
+    const tbl=`<table><tr><th>Heure</th><th>Type</th><th>Durée</th><th>Indices</th></tr>${R.events.map(row).join('')}</table>`;
+    ev.innerHTML=(R.events.length>15?`<details><summary>Voir les ${R.events.length} événements</summary>${tbl}</details>`:tbl)+
+      `<p class="mut">« Obstructif probable » : ronflement avant l'événement et reprise bruyante ou agitée. « Central possible » : aucun effort thoracique, sans ronflement ni reprise brusque. Ce sont des indices, pas une classification médicale.</p>`;
+  }
+  const extra=[];
+  if(R.excluded)extra.push(`${R.excluded} événement(s) détecté(s) pendant l'éveil probable ou avec un signal trop faible : non comptés.`);
+  if(R.rejected)extra.push(`${R.rejected} baisse(s) de respiration sans signe d'éveil à la fin : non comptées, comme le prévoit le critère AASM des hypopnées.`);
+  const notes=(R.notes||[]).concat(extra);
+  $('#rep-notes').innerHTML=notes.length?"<div class='card warn'><b>À savoir</b><ul class='mut'>"+notes.map(x=>'<li>'+esc(x)+'</li>').join('')+"</ul></div>":"";
+  $('#btn-raw').hidden=!n.hasRaw;$('#btn-copy').textContent='Copier le résumé';
+  $('#btn-del').textContent='Supprimer cette nuit';delArmed=false;
+}
+function drawTimeline(n){
+  const R=n.result,cv=$('#timeline'),g=cv.getContext('2d'),W=cv.width,H=cv.height;
+  g.clearRect(0,0,W,H);
+  if(!R.timeline||!R.timeline.ratio.length)return;
+  const T=R.timeline,ne=T.ratio.length,x=e=>e/ne*W,bw=Math.max(1,W/ne);
+  const top=20,bot=H-58,yR=r=>top+(1-Math.min(1.2,r)/1.2)*(bot-top);
+  for(let e=0;e<ne;e++){if(T.wake[e]){g.fillStyle='#2b3442';g.fillRect(x(e),14,bw+0.5,bot-14);}if(!T.valid[e]){g.fillStyle='#3a1d1d';g.fillRect(x(e),14,bw+0.5,bot-14);}}
+  const PC=['#4fa3ff','#4cd08a','#4cd08a','#b48cff','#ffb347'];
+  for(let e=0;e<ne;e++)if(T.post[e]>=0){g.fillStyle=PC[T.post[e]];g.fillRect(x(e),0,bw+0.5,8);}
+  g.strokeStyle='#33404f';g.setLineDash([4,4]);g.beginPath();g.moveTo(0,yR(1));g.lineTo(W,yR(1));g.moveTo(0,yR(0.7));g.lineTo(W,yR(0.7));g.stroke();g.setLineDash([]);
+  g.fillStyle='#4a5563';
+  for(let e=0;e<ne;e++){const h=T.snore[e]*22;if(h>0)g.fillRect(x(e),bot+24-h,bw+0.5,h);}
+  g.strokeStyle='#4fa3ff';g.lineWidth=1.5;g.beginPath();let pen=false;
+  for(let e=0;e<ne;e++){if(!T.valid[e]||T.wake[e]){pen=false;continue;}const X=x(e)+bw/2,Y=yR(T.ratio[e]);pen?g.lineTo(X,Y):g.moveTo(X,Y);pen=true;}
+  g.stroke();
+  const EC={absent:'#ff5d5d',reduit:'#ffb347',acoustique:'#c58bff'};
+  for(const e of R.events){const a=x(e.t0/30),w=Math.max(3,x((e.t0+e.dur)/30)-a);g.fillStyle=EC[e.kind];g.fillRect(a,bot+28,w,10);}
+  g.fillStyle='#8b97a6';g.font='18px system-ui';
+  const hrs=R.durSec/3600,step=hrs>6?2:1;
+  for(let h=0;h<=hrs;h+=step){const X=h*3600/R.durSec*W;g.fillText(fmtClock(n.startMs+h*3600000),Math.min(W-52,Math.max(0,X)),H-2);}
+}
+function summaryText(n){
+  const R=n.result,l=[];
+  l.push(`Nuit du ${fmtDate(n.startMs)} (début ${fmtClock(n.startMs)}, enregistrement ${fmtHM(R.durSec)}, sommeil probable analysé ${R.analysisSec!=null?fmtHM(R.analysisSec):'–'})`);
+  l.push(`Indice estimé : ${R.idx!=null?R.idx.toFixed(1).replace('.',',')+' événements/h':'non calculé'} (${R.events.length} événements : ${R.nAbsent||0} pauses, ${R.nReduit||0} réductions, ${R.nAcou||0} pauses sonores)`);
+  if(R.supIdx!=null||R.nsIdx!=null)l.push(`Sur le dos : ${R.supIdx!=null?R.supIdx.toFixed(1).replace('.',',')+'/h':'–'} ; hors du dos : ${R.nsIdx!=null?R.nsIdx.toFixed(1).replace('.',',')+'/h':'–'}${R.posa?' (profil positionnel)':''}`);
+  if(R.snorePct!=null)l.push(`Ronflement : ${Math.round(R.snorePct)} % du sommeil probable`);
+  if(R.rr!=null)l.push(`Fréquence respiratoire médiane : ${R.rr.toFixed(0)}/min`);
+  R.events.forEach(e=>l.push(`${fmtClock(n.startMs+e.t0*1000)} ${KIND[e.kind]} ${e.dur} s${e.pattern==='obs'?' (obstructif probable)':e.pattern==='cen'?' (central possible)':''}`));
+  l.push("Outil expérimental non validé, sans valeur diagnostique.");
+  return l.join("\n");
+}
+function download(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+
+// ---------- Historique et reprise ----------
+async function renderHome(){
+  const cal=loadCal(),cs=$('#cal-status');
+  if(cal){const h=(Date.now()-cal.ms)/3600e3;cs.innerHTML=h<12?`<span class="okc">Calibration faite à ${fmtClock(cal.ms)} (rapport signal/bruit ${cal.snr.toFixed(1).replace('.',',')}).</span>`:'Dernière calibration trop ancienne : refaites-la ce soir.';}
+  else cs.textContent='Aucune calibration pour le moment.';
+  const ns=(await getNights()).sort((a,b)=>b.id-a.id);
+  const rc=$('#recover');rc.innerHTML='';
+  ns.filter(n=>n.status==='recording'&&(!L.night||n.id!==L.night.id)).forEach(n=>{
+    const d=document.createElement('div');d.className='card warn';
+    d.innerHTML=`<b>Nuit non terminée</b><p class="mut">Enregistrement commencé le ${new Date(n.startMs).toLocaleDateString('fr-CA',{day:'numeric',month:'long'})} à ${fmtClock(n.startMs)}, interrompu avant l'arrêt.</p>`;
+    const b1=document.createElement('button');b1.textContent='Analyser ce qui a été sauvegardé';b1.onclick=()=>recover(n);
+    const b2=document.createElement('button');b2.className='sec';b2.textContent='Supprimer';b2.onclick=async()=>{try{await delChunks(n.id);await delNight(n.id);}catch(e){}renderHome();};
+    d.append(b1,b2);rc.appendChild(d);
+  });
+  const done=ns.filter(n=>n.status==='done'&&n.result),el=$('#history');
+  if(!done.length){el.textContent="Aucune nuit pour l'instant.";return;}
+  el.innerHTML='';
+  done.forEach(n=>{const R=n.result,b=document.createElement('button');b.className='sec';
+    b.textContent=new Date(n.startMs).toLocaleDateString('fr-CA',{day:'numeric',month:'short'})+' · '+fmtHM(R.durSec)+' · '+R.events.length+' év.'+(R.idx!=null?' · '+R.idx.toFixed(1).replace('.',',')+'/h':'');
+    b.onclick=()=>showReport(n);el.appendChild(b);});
+}
+
+// ---------- Boutons ----------
+$('#btn-check').onclick=startCheck;
+$('#btn-check-redo').onclick=startCheck;
+$('#btn-check-back').onclick=()=>{stopCheck();renderHome();show('home');};
+$('#btn-check-night').onclick=startNight;
+$('#btn-night').onclick=startNight;
+let stopArmed=null;
+$('#btn-stop').onclick=()=>{
+  const b=$('#btn-stop');
+  if(!stopArmed){b.textContent="Toucher encore pour arrêter";b.style.opacity='1';stopArmed=setTimeout(()=>{stopArmed=null;b.textContent='Arrêter';b.style.opacity='.55';},4000);return;}
+  clearTimeout(stopArmed);stopArmed=null;b.textContent='Arrêter';b.style.opacity='.55';endNight();
+};
+$('#btn-home').onclick=()=>{renderHome();show('home');};
+$('#btn-copy').onclick=async()=>{const t=summaryText(current);try{await navigator.clipboard.writeText(t);$('#btn-copy').textContent='Copié';}catch(e){prompt('Copiez ce texte :',t);}};
+$('#btn-csv').onclick=()=>{
+  const R=current.result;
+  const rows=['heure;type;duree_s;indice;position;mouvement;reprise_ample;bruit_reprise;ronflait_avant;amplitude_min'].concat(R.events.map(e=>[fmtClock(current.startMs+e.t0*1000),e.kind,e.dur,e.pattern==='obs'?'obstructif probable':e.pattern==='cen'?'central possible':'',e.post>=0?POST[e.post]:'',+e.mov,+e.recov,+e.loud,+e.snoreBefore,e.minR==null?'':String(e.minR).replace('.',',')].join(';')));
+  download('nuit-'+new Date(current.startMs).toISOString().slice(0,10)+'.csv',new Blob(['﻿'+rows.join('\n')],{type:'text/csv'}));
+};
+$('#btn-raw').onclick=async()=>{
+  const b=$('#btn-raw');b.textContent='Préparation…';
+  try{const D=assemble(await getChunks(current.id));const o={startMs:current.startMs,fs:FS,cal:current.cal||null};
+    for(const k of KEYS)o[k]=Array.from(D[k],v=>Number.isFinite(v)?Math.round(v*1e4)/1e4:null);
+    download('signaux-'+new Date(current.startMs).toISOString().slice(0,10)+'.json',new Blob([JSON.stringify(o)],{type:'application/json'}));
+  }catch(e){alert('Signaux bruts indisponibles pour cette nuit.');}
+  b.textContent='Télécharger les signaux bruts (JSON)';
+};
+let delArmed=false;
+$('#btn-del').onclick=async()=>{
+  if(!delArmed){delArmed=true;$('#btn-del').textContent='Toucher encore pour supprimer';return;}
+  try{await delChunks(current.id);await delNight(current.id);}catch(e){}
+  renderHome();show('home');
+};
+idbOpen().then(renderHome);
+</script>
+</body>
+</html>
